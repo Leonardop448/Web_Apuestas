@@ -1,3 +1,9 @@
+<?php
+if (!isset($_SESSION['privilegios']) || $_SESSION['privilegios'] !== 'admin') {
+    echo "<script>window.location.href = 'index.php?pagina=Login';</script>";
+    exit();
+}
+?>
 <title>Asignar Pilotos a una Carrera</title>
 
 <div class="container mt-3">
@@ -10,6 +16,7 @@
                 <div class="card-body">
 
                     <form method="post">
+                        <?= FormularioControlador::campoCsrf() ?>
                         <!-- Selección de carrera -->
                         <div class="mb-3">
                             <label for="carrera" class="form-label fw-bold">Selecciona la carrera</label>
@@ -18,10 +25,10 @@
                                 <?php
                                 $carreras = FormularioControlador::obtenerCarrerasProgramadas();
                                 if (empty($carreras)) {
-                                    echo '<div class="alert alert-info text-center">No hay carreras pendientes para asignar pilotos.</div>';
+                                    echo '<option value="" disabled>No hay carreras pendientes para asignar pilotos.</option>';
                                 }
                                 foreach ($carreras as $carrera) {
-                                    echo '<option value="' . $carrera['id'] . '">' . htmlentities($carrera['nombre']) . ' - ' . $carrera['fecha'] . '</option>';
+                                    echo '<option value="' . (int) $carrera['id'] . '">' . htmlspecialchars($carrera['nombre'], ENT_QUOTES, 'UTF-8') . ' - ' . htmlspecialchars($carrera['fecha'], ENT_QUOTES, 'UTF-8') . '</option>';
                                 }
                                 ?>
                             </select>
@@ -33,9 +40,10 @@
                             <?php
                             $pilotos = FormularioControlador::obtenerPilotos();
                             foreach ($pilotos as $piloto) {
+                                $pilotoId = (int) $piloto['id'];
                                 echo '<div class="form-check">
-                  <input class="form-check-input" type="checkbox" name="pilotos[]" value="' . $piloto['id'] . '" id="piloto_' . $piloto['id'] . '">
-                  <label class="form-check-label" for="piloto_' . $piloto['id'] . '">' . htmlentities($piloto['nombre']) . '</label>
+                  <input class="form-check-input" type="checkbox" name="pilotos[]" value="' . $pilotoId . '" id="piloto_' . $pilotoId . '">
+                  <label class="form-check-label" for="piloto_' . $pilotoId . '">' . htmlspecialchars($piloto['nombre'], ENT_QUOTES, 'UTF-8') . '</label>
                 </div>';
                             }
                             ?>
@@ -51,20 +59,37 @@
                     <!-- Mensajes de respuesta -->
                     <?php
                     if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['pilotos'])) {
-                        $respuesta = FormularioControlador::asignarPilotos($_POST['id_carrera'], $_POST['pilotos']);
+                        if (!FormularioControlador::verificarCsrf()) {
+                            echo '<div class="alert alert-danger mt-3 text-center">Solicitud inválida (CSRF).</div>';
+                        } else {
+                            $idCarrera = filter_var($_POST['id_carrera'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                            $pilotosRaw = is_array($_POST['pilotos']) ? $_POST['pilotos'] : [];
+                            $pilotosIds = array_values(array_filter(array_map(function ($p) {
+                                return filter_var($p, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                            }, $pilotosRaw)));
 
-                        if (isset($respuesta['exito']) && $respuesta['exito']) {
-                            echo '<div class="alert alert-success mt-3 text-center">Pilotos asignados correctamente.</div>';
-                        }
+                            if (!$idCarrera || empty($pilotosIds)) {
+                                echo '<div class="alert alert-danger mt-3 text-center">Datos inválidos. Selecciona una carrera y al menos un piloto.</div>';
+                            } else {
+                                $respuesta = FormularioControlador::asignarPilotos($idCarrera, $pilotosIds);
 
-                        if (!empty($respuesta['yaAsignados'])) {
-                            echo '<div class="alert alert-warning mt-3 text-center">';
-                            echo 'Los siguientes pilotos ya estaban asignados: <strong>' . implode(', ', $respuesta['yaAsignados']) . '</strong>.';
-                            echo '</div>';
-                        }
+                                if (isset($respuesta['exito']) && $respuesta['exito']) {
+                                    echo '<div class="alert alert-success mt-3 text-center">Pilotos asignados correctamente.</div>';
+                                }
 
-                        if (!$respuesta['exito'] && empty($respuesta['yaAsignados'])) {
-                            echo '<div class="alert alert-danger mt-3 text-center">No se pudo asignar ningún piloto.</div>';
+                                if (!empty($respuesta['yaAsignados'])) {
+                                    $nombresEscapados = array_map(function ($nombre) {
+                                        return htmlspecialchars((string) $nombre, ENT_QUOTES, 'UTF-8');
+                                    }, $respuesta['yaAsignados']);
+                                    echo '<div class="alert alert-warning mt-3 text-center">';
+                                    echo 'Los siguientes pilotos ya estaban asignados: <strong>' . implode(', ', $nombresEscapados) . '</strong>.';
+                                    echo '</div>';
+                                }
+
+                                if (!$respuesta['exito'] && empty($respuesta['yaAsignados'])) {
+                                    echo '<div class="alert alert-danger mt-3 text-center">No se pudo asignar ningún piloto.</div>';
+                                }
+                            }
                         }
                     }
                     ?>

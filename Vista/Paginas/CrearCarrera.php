@@ -1,17 +1,46 @@
 <title>Crear Carrera</title>
 
 <?php
+if (!isset($_SESSION['privilegios']) || $_SESSION['privilegios'] !== 'admin') {
+  echo "<script>window.location.href = 'index.php?pagina=Login';</script>";
+  exit();
+}
+
+$categoriasPermitidas = [
+  '50cc Racer',
+  'Infantil',
+  'Novatos',
+  'Élite',
+  '150 cc',
+  'Master',
+  '200cc 2T',
+  'Supermoto',
+  'Expertos'
+];
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-  $nombre = $_POST["nombre"];
-  $fechaFormateada = date('Y-m-d H:i:s', strtotime($_POST["fecha"]));
-  $categoriasSeleccionadas = isset($_POST['categorias']) ? implode(',', $_POST['categorias']) : '';
-
-  $respuesta = FormularioControlador::crearCarrera($nombre, $fechaFormateada, $categoriasSeleccionadas);
-
-  if ($respuesta === "ok") {
-    echo '<div class="alert alert-success mt-3">Carrera creada con éxito</div>';
+  if (!FormularioControlador::verificarCsrf()) {
+    echo '<div class="alert alert-danger mt-3">Solicitud inválida (CSRF).</div>';
   } else {
-    echo '<div class="alert alert-danger mt-3">Error al crear la carrera</div>';
+    $nombre = trim($_POST["nombre"] ?? "");
+    $timestampFecha = strtotime($_POST["fecha"] ?? "");
+    $categoriasRaw = isset($_POST['categorias']) && is_array($_POST['categorias']) ? $_POST['categorias'] : [];
+    $categoriasValidas = array_intersect($categoriasRaw, $categoriasPermitidas);
+
+    if ($nombre === "" || $timestampFecha === false || empty($categoriasValidas)) {
+      echo '<div class="alert alert-danger mt-3">Datos inválidos. Verifica el nombre, fecha y al menos una categoría.</div>';
+    } else {
+      $fechaFormateada = date('Y-m-d H:i:s', $timestampFecha);
+      $categoriasSeleccionadas = implode(',', $categoriasValidas);
+
+      $respuesta = FormularioControlador::crearCarrera($nombre, $fechaFormateada, $categoriasSeleccionadas);
+
+      if ($respuesta === "ok") {
+        echo '<div class="alert alert-success mt-3">Carrera creada con éxito</div>';
+      } else {
+        echo '<div class="alert alert-danger mt-3">Error al crear la carrera</div>';
+      }
+    }
   }
 }
 ?>
@@ -23,6 +52,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
           <h2 class="fw-bold">Crear nueva carrera</h2>
         </div>
         <form method="post" class="p-4">
+          <?= FormularioControlador::campoCsrf() ?>
           <div class="mb-3">
             <label for="nombre" class="form-label fw-bold">Nombre de la carrera</label>
             <input type="text" class="form-control" id="nombre" name="nombre" required>

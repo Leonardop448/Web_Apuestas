@@ -5,22 +5,160 @@ require_once 'Vista/Paginas/EnviarCorreo.php'; // Ruta al nuevo archivo
 
 class FormularioControlador
 {
+    /// INICIAR SESION SEGURA
+    public static function iniciarSesionSegura()
+    {
+        if (session_status() === PHP_SESSION_NONE) {
+            $esHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+                || (isset($_SERVER['SERVER_PORT']) && (int) $_SERVER['SERVER_PORT'] === 443);
+
+            ini_set('session.use_strict_mode', '1');
+            ini_set('session.use_only_cookies', '1');
+            session_set_cookie_params([
+                'lifetime' => 0,
+                'path' => '/',
+                'secure' => $esHttps,
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ]);
+            session_start();
+        }
+    }
+
+    /// CSRF HELPERS
+    public static function generarTokenCsrf()
+    {
+        self::iniciarSesionSegura();
+        if (empty($_SESSION['csrf_token'])) {
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        }
+        return $_SESSION['csrf_token'];
+    }
+
+    public static function campoCsrf()
+    {
+        $token = self::generarTokenCsrf();
+        return '<input type="hidden" name="csrf_token" value="' . htmlspecialchars($token, ENT_QUOTES, 'UTF-8') . '">';
+    }
+
+    public static function verificarCsrf($token = null)
+    {
+        self::iniciarSesionSegura();
+        $token = $token ?? ($_POST['csrf_token'] ?? '');
+        if (empty($_SESSION['csrf_token']) || !is_string($token) || !hash_equals($_SESSION['csrf_token'], $token)) {
+            return false;
+        }
+        return true;
+    }
+
+    /// RATE LIMITING PARA LOGIN (CWE-307)
+    private static function obtenerRutaRateLimit($clave)
+    {
+        return rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'racestake_rl_' . hash('sha256', $clave) . '.json';
+    }
+
+    private static function verificarBloqueoClave($clave, $maxIntentos, $ventanaSegundos)
+    {
+        $ahora = time();
+        $ruta = self::obtenerRutaRateLimit($clave);
+        if (is_file($ruta)) {
+            $contenido = @file_get_contents($ruta);
+            $datos = $contenido ? json_decode($contenido, true) : null;
+            if (is_array($datos)) {
+                $intentos = array_values(array_filter($datos['intentos'] ?? [], function ($ts) use ($ahora, $ventanaSegundos) {
+                    return is_int($ts) && ($ahora - $ts) < $ventanaSegundos;
+                }));
+                if (count($intentos) >= $maxIntentos) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static function verificarBloqueoLogin($email)
+    {
+        $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+        $ventana = 900; // 15 minutos
+
+        if (self::verificarBloqueoClave('login_user|' . $ip . '|' . $email, 5, $ventana)) {
+            return true;
+        }
+        if (self::verificarBloqueoClave('login_ip|' . $ip, 20, $ventana)) {
+            return true;
+        }
+        if (!empty($_SESSION['login_intentos']) && count(array_filter($_SESSION['login_intentos'], fn($ts) => (time() - $ts) < $ventana)) >= 5) {
+            return true;
+        }
+        return false;
+    }
+
+    private static function registrarIntentoFallidoClave($clave, $ventanaSegundos)
+    {
+        $ahora = time();
+        $ruta = self::obtenerRutaRateLimit($clave);
+        $fp = @fopen($ruta, 'c+');
+        if ($fp) {
+            if (@flock($fp, LOCK_EX)) {
+                $contenido = stream_get_contents($fp);
+                $datos = $contenido ? json_decode($contenido, true) : [];
+                $intentos = array_values(array_filter($datos['intentos'] ?? [], function ($ts) use ($ahora, $ventanaSegundos) {
+                    return is_int($ts) && ($ahora - $ts) < $ventanaSegundos;
+                }));
+                $intentos[] = $ahora;
+                ftruncate($fp, 0);
+                rewind($fp);
+                fwrite($fp, json_encode(['intentos' => $intentos]));
+                fflush($fp);
+                @flock($fp, LOCK_UN);
+            }
+            fclose($fp);
+        }
+    }
+
+    private static function registrarIntentoFallidoLogin($email)
+    {
+        $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+        $ventana = 900;
+        self::registrarIntentoFallidoClave('login_user|' . $ip . '|' . $email, $ventana);
+        self::registrarIntentoFallidoClave('login_ip|' . $ip, $ventana);
+
+        $sesionIntentos = array_filter($_SESSION['login_intentos'] ?? [], fn($ts) => (time() - $ts) < $ventana);
+        $sesionIntentos[] = time();
+        $_SESSION['login_intentos'] = array_values($sesionIntentos);
+    }
+
+    private static function limpiarIntentosLogin($email)
+    {
+        $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+        $ruta = self::obtenerRutaRateLimit('login_user|' . $ip . '|' . $email);
+        if (is_file($ruta)) {
+            @unlink($ruta);
+        }
+        unset($_SESSION['login_intentos']);
+    }
+
     /// REGISTRAR USUARIO
     static public function registrarUsuario()
     {
-        if (isset($_POST['nombre'])) {
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nombre'])) {
+            if (!self::verificarCsrf()) {
+                return null;
+            }
             if (
+                isset($_POST["contrasena"], $_POST["cedula"], $_POST["telefono"], $_POST["email"]) &&
                 preg_match('/^[a-zA-ZñÑáéíóúÁÉÍÓÚ ]+$/', $_POST["nombre"]) &&
-                preg_match('/^[0-9a-zA-Z@#\-_$%^&+=§!? ]{6,50}+$/', $_POST["contrasena"]) &&
+                preg_match('/^[0-9a-zA-Z@#\-_$%^&+=§!? ]{6,50}$/', $_POST["contrasena"]) &&
                 preg_match('/^[0-9]+$/', $_POST["cedula"]) &&
                 preg_match('/^[0-9]+$/', $_POST["telefono"]) &&
+                filter_var(trim($_POST["email"]), FILTER_VALIDATE_EMAIL) &&
                 preg_match('/^[^0-9][a-zA-Z0-9_]+([.][a-zA-Z0-9_]+)*[@][a-zA-Z0-9_]+([.][a-zA-Z0-9_]+)*[.][a-zA-Z]{2,4}$/', $_POST["email"])
             ) {
-                $nombre = ucwords($_POST["nombre"]);
+                $nombre = ucwords(trim($_POST["nombre"]));
                 $pass = password_hash($_POST["contrasena"], PASSWORD_BCRYPT);
                 $cedula = $_POST["cedula"];
                 $tel = $_POST["telefono"];
-                $email = mb_strtolower($_POST["email"]);
+                $email = mb_strtolower(trim($_POST["email"]));
 
                 $datos = array($nombre, $pass, $cedula, $tel, $email);
 
@@ -39,54 +177,64 @@ class FormularioControlador
     /// LOGIN DE USUARIO
     static public function ingreso()
     {
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['email'], $_POST['contrasena'])) {
+            if (!self::verificarCsrf()) {
+                echo '<div class="alert alert-danger">Solicitud inválida. Recarga la página e intenta nuevamente.</div>';
+                return;
+            }
 
-        if (isset($_POST['email'])) {
-            // Validar campos
-            if (
+            $email = mb_strtolower(trim($_POST["email"]));
+
+            if (self::verificarBloqueoLogin($email)) {
+                echo '<div class="alert alert-danger">Demasiados intentos fallidos. Intenta nuevamente en unos minutos.</div>';
+                return;
+            }
+
+            // Validar formato de campos
+            $formatoValido = is_string($_POST["contrasena"]) &&
                 preg_match('/^[0-9a-zA-Z@#\-_$%^&+=§!? ]{6,50}$/', $_POST["contrasena"]) &&
-                preg_match('/^[^0-9][a-zA-Z0-9_]+([.][a-zA-Z0-9_]+)*[@][a-zA-Z0-9_]+([.][a-zA-Z0-9_]+)*[.][a-zA-Z]{2,4}$/', $_POST["email"])
-            ) {
-                $email = mb_strtolower($_POST["email"]);
+                preg_match('/^[^0-9][a-zA-Z0-9_]+([.][a-zA-Z0-9_]+)*[@][a-zA-Z0-9_]+([.][a-zA-Z0-9_]+)*[.][a-zA-Z]{2,4}$/', $email);
 
+            // Hash ficticio para evitar diferencias observables de tiempo (CWE-204)
+            $hashFicticio = '$2y$10$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG';
 
-                // Verificar usuario en la base de datos (solo por email)
+            if ($formatoValido) {
                 $resultado = ModeloFormularios::verificarUsuarios([$email]);
+            } else {
+                $resultado = false;
+            }
 
-                if ($resultado) {
-                    if (strtolower($resultado["email"]) === $email) {
-                        if (!password_verify($_POST["contrasena"], $resultado["contrasena"])) {
-                            echo '<div class="alert alert-danger">Contraseña incorrecta.</div>';
-                            return;
-                        }
+            $hashAlmacenado = ($resultado && isset($resultado["contrasena"])) ? $resultado["contrasena"] : $hashFicticio;
+            $passwordValida = password_verify((string) $_POST["contrasena"], $hashAlmacenado);
 
-                        if ($resultado["activo"] == 0) {
-                            echo '<div class="alert alert-warning">Tu cuenta aún no ha sido activada. Revisa tu correo para activarla.</div>';
-                            return;
-                        }
-
-                        // Si todo es correcto
-                        $_SESSION['id'] = $resultado['id'];
-                        $_SESSION['cedula'] = $resultado["cedula"];
-                        $_SESSION['nombre'] = $resultado["nombre"];
-                        $_SESSION['privilegios'] = $resultado["privilegios"];
-                        $_SESSION['tokenUsuario'] = $resultado["tokenUsuario"];
-                        $_SESSION['email'] = $resultado["email"];
-                        $_SESSION['telefono'] = $resultado["telefono"];
-                        $_SESSION['fecha_registro'] = $resultado["fecha_registro"];
-                        $_SESSION['saldo'] = $resultado["saldo"];
-
-                        echo "<script>window.location.replace('index.php?pagina=Perfil');</script>";
-                        exit;
-                    }
+            if ($resultado && strtolower($resultado["email"]) === $email && $passwordValida) {
+                if ($resultado["activo"] == 0) {
+                    echo '<div class="alert alert-warning">Tu cuenta aún no ha sido activada. Revisa tu correo para activarla.</div>';
+                    return;
                 }
 
-                echo '<div class="alert alert-danger">Usuario no registrado o datos incorrectos.</div>';
+                // Limpiar intentos fallidos y regenerar ID de sesión (CWE-384)
+                self::limpiarIntentosLogin($email);
+                session_regenerate_id(true);
+                unset($_SESSION['csrf_token']);
+                self::generarTokenCsrf();
 
+                $_SESSION['id'] = $resultado['id'];
+                $_SESSION['cedula'] = $resultado["cedula"];
+                $_SESSION['nombre'] = $resultado["nombre"];
+                $_SESSION['privilegios'] = $resultado["privilegios"];
+                $_SESSION['tokenUsuario'] = $resultado["tokenUsuario"];
+                $_SESSION['email'] = $resultado["email"];
+                $_SESSION['telefono'] = $resultado["telefono"];
+                $_SESSION['fecha_registro'] = $resultado["fecha_registro"];
+                $_SESSION['saldo'] = $resultado["saldo"];
 
-            } else {
-
-                echo '<div class="alert alert-danger">Error al ingresar, usuario o contraseña incorrecto</div>';
+                echo "<script>window.location.replace('index.php?pagina=Perfil');</script>";
+                exit;
             }
+
+            self::registrarIntentoFallidoLogin($email);
+            echo '<div class="alert alert-danger">Correo electrónico o contraseña incorrectos.</div>';
         }
     }
 
@@ -94,57 +242,101 @@ class FormularioControlador
     /// VERIFICAR RECARGA
     static public function verificarRecargar()
     {
-
-
         echo '<script>
     if(window.history.replaceState){
         window.history.replaceState(null, null, window.location.href);
     }
 </script>';
 
-        if (isset($_POST['cedula'])) {
+        if (!isset($_SESSION['privilegios']) || $_SESSION['privilegios'] !== 'admin') {
+            echo '<div class="alert alert-danger">Acceso no autorizado.</div>';
+            return null;
+        }
+
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cedula'])) {
+            if (!self::verificarCsrf()) {
+                echo '<div class="alert alert-danger">Solicitud inválida (CSRF).</div>';
+                return null;
+            }
+
+            $cantidad = filter_var($_POST["cantidad"] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
             if (
                 preg_match('/^[0-9]+$/', $_POST["cedula"]) &&
-                preg_match('/^[0-9]+$/', $_POST["cantidad"])
+                $cantidad !== false
             ) {
                 $cedula = $_POST["cedula"];
-                $cantidad = $_POST["cantidad"];
 
                 $resultado = ModeloFormularios::verificarRecargas(array($cedula, $cantidad));
 
                 if (isset($resultado["token"])) {
-                    $token = $resultado["token"];
+                    $nonce = bin2hex(random_bytes(16));
+                    $_SESSION['recarga_pendiente'] = [
+                        'nonce' => $nonce,
+                        'token' => $resultado["token"],
+                        'cantidad' => $cantidad,
+                        'expira' => time() + 300,
+                    ];
+
+                    unset($resultado["token"]);
+                    $resultado["nonce"] = $nonce;
+                    $resultado["cantidad"] = $cantidad;
 
                     return $resultado;
                 }
             } else {
-
-                echo '<div class="alert alert-danger">Usuario no existe!!!!</div>';
+                echo '<div class="alert alert-danger">Usuario no existe o cantidad inválida.</div>';
             }
         }
+
+        return null;
     }
 
     /// HACER RECARGA
     static public function recargar()
     {
-
         echo '<script>
         if(window.history.replaceState){
             window.history.replaceState(null, null, window.location.href);
         }
     </script>';
 
-        if (isset($_POST['token'], $_POST['valor'])) {
+        if (!isset($_SESSION['privilegios']) || $_SESSION['privilegios'] !== 'admin' || !isset($_SESSION['nombre'])) {
+            echo '<div class="alert alert-danger">Acceso no autorizado.</div>';
+            return;
+        }
+
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['recarga_nonce'])) {
+            if (!self::verificarCsrf()) {
+                echo '<div class="alert alert-danger">Solicitud inválida (CSRF).</div>';
+                return;
+            }
+
+            $pendiente = $_SESSION['recarga_pendiente'] ?? null;
+            $noncePost = $_POST['recarga_nonce'];
 
             if (
-                preg_match('/^[0-9A-Z]+$/', $_POST["token"]) &&
-                preg_match('/^[0-9]+$/', $_POST["valor"]) &&
-                isset($_SESSION['nombre'])
+                !is_array($pendiente) ||
+                !is_string($noncePost) ||
+                !hash_equals($pendiente['nonce'], $noncePost) ||
+                time() > (int) $pendiente['expira']
             ) {
-                $token = $_POST["token"];
-                $cantidad = $_POST["valor"];
-                $gestor = $_SESSION['nombre'];
+                unset($_SESSION['recarga_pendiente']);
+                echo '<div class="alert alert-danger">La verificación de recarga expiró o no es válida. Verifica nuevamente.</div>';
+                return;
+            }
 
+            // Consumir nonce de un solo uso inmediatamente
+            unset($_SESSION['recarga_pendiente']);
+
+            $token = $pendiente['token'];
+            $cantidad = filter_var($pendiente['cantidad'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $gestor = $_SESSION['nombre'];
+
+            if (
+                preg_match('/^[0-9A-Z]+$/', $token) &&
+                $cantidad !== false
+            ) {
                 $resultado = ModeloFormularios::recargas(array(
                     "tokenUsuario" => $token,
                     "cantidad" => $cantidad,
@@ -152,13 +344,12 @@ class FormularioControlador
                 ));
 
                 if ($resultado === true) {
+                    $cantidadFormateada = htmlspecialchars(number_format($cantidad), ENT_QUOTES, 'UTF-8');
                     echo "<div class='alert alert-success alert-dismissible fade show' role='alert' id='alertaRecarga'>
-            Su recarga por <strong>$$cantidad</strong> fue exitosa!!
+            Su recarga por <strong>$$cantidadFormateada</strong> fue exitosa!!
             <button type='button' class='btn-close' data-bs-dismiss='alert' aria-label='Close'></button>
         </div>";
 
-
-                    // Cambiado: recarga automática después de 1 segundo
                     echo "<script>
         setTimeout(function() {
             window.location.reload();
@@ -167,11 +358,9 @@ class FormularioControlador
 
                     exit;
                 } else {
-
                     echo '<div class="alert alert-danger">No se pudo realizar la recarga!!!</div>';
                 }
             } else {
-
                 echo '<div class="alert alert-danger">Datos no válidos o sesión sin nombre de usuario.</div>';
             }
         }
@@ -213,13 +402,35 @@ class FormularioControlador
     static public function actualizarUsuario()
     {
         if ($_SERVER["REQUEST_METHOD"] === "POST") {
+            if (!isset($_SESSION["tokenUsuario"], $_SESSION["email"])) {
+                return 0;
+            }
 
-            $nombre = trim($_POST["nombre"]);
-            $telefono = trim($_POST["telefono"]);
-            $email = strtolower(trim($_POST["email"]));
+            if (!self::verificarCsrf()) {
+                echo "<div class='alert alert-danger mt-3'>Solicitud inválida (CSRF).</div>";
+                return 0;
+            }
+
+            $nombre = trim($_POST["nombre"] ?? "");
+            $telefono = trim($_POST["telefono"] ?? "");
+            $email = mb_strtolower(trim($_POST["email"] ?? ""));
             $token = $_SESSION["tokenUsuario"];
 
+            if (
+                !preg_match('/^[a-zA-ZñÑáéíóúÁÉÍÓÚ ]+$/', $nombre) ||
+                !preg_match('/^[0-9]+$/', $telefono) ||
+                !filter_var($email, FILTER_VALIDATE_EMAIL)
+            ) {
+                echo "<div class='alert alert-danger mt-3'>Datos inválidos. Verifica el nombre, teléfono y correo electrónico.</div>";
+                return 0;
+            }
+
             $actualizados = ModeloFormularios::actualizarUsuarios([$nombre, $telefono, $email, $token]);
+            if ($actualizados >= 1) {
+                $_SESSION["nombre"] = $nombre;
+                $_SESSION["telefono"] = $telefono;
+                $_SESSION["email"] = $email;
+            }
 
             // Comprobar si se desea cambiar contraseña
             if (!empty($_POST["actual"]) && !empty($_POST["nueva"]) && !empty($_POST["repetir"])) {
@@ -230,10 +441,15 @@ class FormularioControlador
                     return 0;
                 }
 
+                if (!preg_match('/^[0-9a-zA-Z@#\-_$%^&+=§!? ]{6,50}$/', $_POST["nueva"])) {
+                    echo "<div class='alert alert-danger mt-3'>La nueva contraseña debe tener entre 6 y 50 caracteres válidos.</div>";
+                    return 0;
+                }
+
                 // Traer contraseña actual desde BD
                 $datosUsuario = ModeloFormularios::verificarUsuarios([$_SESSION["email"]]);
 
-                if (!password_verify($_POST["actual"], $datosUsuario["contrasena"])) {
+                if (!$datosUsuario || !password_verify($_POST["actual"], $datosUsuario["contrasena"])) {
                     echo "<div class='alert alert-danger mt-3'>La contraseña actual no es correcta.</div>";
                     return 0;
                 }
@@ -260,6 +476,9 @@ class FormularioControlador
 
     public static function crearCarrera($nombre, $fecha, $categorias)
     {
+        if (!isset($_SESSION['privilegios']) || $_SESSION['privilegios'] !== 'admin') {
+            return "error";
+        }
         return ModeloFormularios::crearCarrera($nombre, $fecha, $categorias);
     }
 
@@ -268,6 +487,9 @@ class FormularioControlador
 
     static public function registrarPiloto($nombre)
     {
+        if (!isset($_SESSION['privilegios']) || $_SESSION['privilegios'] !== 'admin') {
+            return "error";
+        }
         return ModeloFormularios::registrarPiloto($nombre);
     }
 
@@ -285,6 +507,9 @@ class FormularioControlador
 
     static public function asignarPilotos($carreraId, $pilotos)
     {
+        if (!isset($_SESSION['privilegios']) || $_SESSION['privilegios'] !== 'admin') {
+            return ['exito' => false, 'yaAsignados' => []];
+        }
         return ModeloFormularios::asignarPilotos($carreraId, $pilotos);
     }
 

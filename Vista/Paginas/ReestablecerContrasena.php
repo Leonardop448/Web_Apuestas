@@ -16,24 +16,28 @@ if (isset($_GET['token'])) {
 
     if ($usuario) {
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-            $nueva = $_POST['nueva_contrasena'];
-            $confirmar = $_POST['confirmar_contrasena'];
-
-            if ($nueva !== $confirmar) {
-                $mensaje = "<div class='alert alert-danger text-center'>Las contraseñas no coinciden.</div>";
-            } elseif (strlen($nueva) < 6) {
-                $mensaje = "<div class='alert alert-warning text-center'>La contraseña debe tener al menos 6 caracteres.</div>";
+            if (!FormularioControlador::verificarCsrf()) {
+                $mensaje = "<div class='alert alert-danger text-center'>Solicitud inválida (CSRF). Recarga la página e intenta nuevamente.</div>";
             } else {
-                $hashed = password_hash($nueva, PASSWORD_DEFAULT);
+                $nueva = $_POST['nueva_contrasena'];
+                $confirmar = $_POST['confirmar_contrasena'];
 
-                $stmt = $pdo->prepare("UPDATE usuarios SET contrasena = :contrasena, token_recuperacion = NULL, token_expiracion = NULL WHERE token_recuperacion = :token");
-                $stmt->bindParam(":contrasena", $hashed);
-                $stmt->bindParam(":token", $token);
-
-                if ($stmt->execute()) {
-                    $mensaje = "<div class='alert alert-success text-center'>Contraseña actualizada correctamente. <a href='index.php?pagina=Login'>Inicia sesión</a>.</div>";
+                if ($nueva !== $confirmar) {
+                    $mensaje = "<div class='alert alert-danger text-center'>Las contraseñas no coinciden.</div>";
+                } elseif (strlen($nueva) < 6) {
+                    $mensaje = "<div class='alert alert-warning text-center'>La contraseña debe tener al menos 6 caracteres.</div>";
                 } else {
-                    $mensaje = "<div class='alert alert-danger text-center'>Error al actualizar la contraseña.</div>";
+                    $hashed = password_hash($nueva, PASSWORD_DEFAULT);
+
+                    $stmt = $pdo->prepare("UPDATE usuarios SET contrasena = :contrasena, token_recuperacion = NULL, token_expiracion = NULL WHERE token_recuperacion = :token");
+                    $stmt->bindParam(":contrasena", $hashed);
+                    $stmt->bindParam(":token", $token);
+
+                    if ($stmt->execute()) {
+                        $mensaje = "<div class='alert alert-success text-center'>Contraseña actualizada correctamente. <a href='index.php?pagina=Login'>Inicia sesión</a>.</div>";
+                    } else {
+                        $mensaje = "<div class='alert alert-danger text-center'>Error al actualizar la contraseña.</div>";
+                    }
                 }
             }
         }
@@ -56,6 +60,7 @@ if (isset($_GET['token'])) {
                 <div class="card-body">
                     <?php if (isset($usuario) && $usuario): ?>
                         <form method="post">
+                            <?= FormularioControlador::campoCsrf() ?>
                             <div class="mb-3">
                                 <label class="form-label fw-bold">Nueva Contraseña</label>
                                 <input type="password" name="nueva_contrasena" class="form-control text-center" required

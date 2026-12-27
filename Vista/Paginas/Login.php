@@ -16,6 +16,7 @@
                     </div>
                     <div class="card-body">
                         <form method="post" action="index.php?pagina=Login">
+                            <?= FormularioControlador::campoCsrf() ?>
 
                             <div class="mb-4">
                                 <label for="email" class="form-label fw-bold">Correo Electrónico</label>

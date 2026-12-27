@@ -29,6 +29,7 @@
           </div>
           <div class="card-body">
             <form method="post">
+              <?= FormularioControlador::campoCsrf() ?>
               <div class="mb-3">
                 <label for="nombre" class="form-label fw-bold">Nombre:</label>
                 <input type="text" class="form-control" id="nombre" name="nombre" required>

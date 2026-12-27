@@ -17,24 +17,24 @@ if (!isset($_SESSION['email'])) {
                 <div class="card-body p-4 text-center">
                     <div class="row mb-3">
                         <div class="col-12 fw-bold">Nombre:</div>
-                        <div class="col-12 text-break"><?= $_SESSION['nombre']; ?></div>
+                        <div class="col-12 text-break"><?= htmlspecialchars($_SESSION['nombre'] ?? '', ENT_QUOTES, 'UTF-8'); ?></div>
                     </div>
                     <div class="row mb-3">
                         <div class="col-12 fw-bold">Cédula:</div>
-                        <div class="col-12 text-break"><?= $_SESSION['cedula']; ?></div>
+                        <div class="col-12 text-break"><?= htmlspecialchars($_SESSION['cedula'] ?? '', ENT_QUOTES, 'UTF-8'); ?></div>
                     </div>
                     <div class="row mb-3">
                         <div class="col-12 fw-bold">Teléfono:</div>
-                        <div class="col-12 text-break"><?= $_SESSION['telefono']; ?></div>
+                        <div class="col-12 text-break"><?= htmlspecialchars($_SESSION['telefono'] ?? '', ENT_QUOTES, 'UTF-8'); ?></div>
                     </div>
                     <div class="row mb-3">
                         <div class="col-12 fw-bold">Correo Electrónico:</div>
-                        <div class="col-12 text-break"><?= $_SESSION['email']; ?></div>
+                        <div class="col-12 text-break"><?= htmlspecialchars($_SESSION['email'] ?? '', ENT_QUOTES, 'UTF-8'); ?></div>
                     </div>
                     <div class="row mb-3">
                         <div class="col-12 fw-bold">Fecha de Registro:</div>
                         <div class="col-12 text-break">
-                            <?= $_SESSION['fecha_registro'] ?? "No disponible"; ?>
+                            <?= htmlspecialchars($_SESSION['fecha_registro'] ?? "No disponible", ENT_QUOTES, 'UTF-8'); ?>
                         </div>
                     </div>
                     <div class="row mb-3">

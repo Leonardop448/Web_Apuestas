@@ -11,28 +11,29 @@ $actualizarusuario = FormularioControlador::actualizarUsuario();
 
 		<div class="card-body p-4">
 			<form method="POST" class="text-center">
+				<?= FormularioControlador::campoCsrf() ?>
 				<div class="mb-3">
 					<label class="form-label fw-bold" for="documento">Documento:</label>
 					<input type="text" id="documento" name="documento" class="form-control text-center"
-						value="<?php echo $_SESSION['cedula'] ?>" readonly>
+						value="<?= htmlspecialchars($_SESSION['cedula'] ?? '', ENT_QUOTES, 'UTF-8') ?>" readonly>
 				</div>
 
 				<div class="mb-3">
 					<label class="form-label fw-bold" for="nombre">Nombre:</label>
 					<input type="text" id="nombre" name="nombre" class="form-control text-center"
-						value="<?= $_SESSION['nombre'] ?>" required>
+						value="<?= htmlspecialchars($_SESSION['nombre'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>
 				</div>
 
 				<div class="mb-3">
 					<label class="form-label fw-bold" for="email">Correo Electrónico:</label>
 					<input type="email" id="email" name="email" class="form-control text-center"
-						value="<?= $_SESSION['email'] ?>">
+						value="<?= htmlspecialchars($_SESSION['email'] ?? '', ENT_QUOTES, 'UTF-8') ?>">
 				</div>
 
 				<div class="mb-4">
 					<label class="form-label fw-bold" for="telefono">Teléfono:</label>
 					<input type="number" id="telefono" name="telefono" class="form-control text-center"
-						value="<?= $_SESSION['telefono'] ?>" required>
+						value="<?= htmlspecialchars($_SESSION['telefono'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>
 				</div>
 				<hr class="my-4">
 				<h5 class="card-header encabezado-carreras text-center fw-bold">Cambiar Contraseña</h5>

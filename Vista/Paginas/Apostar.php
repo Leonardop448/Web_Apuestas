@@ -1,53 +1,70 @@
 <?php
+if (!isset($_SESSION['id']) || !isset($_SESSION['privilegios']) || !in_array($_SESSION['privilegios'], ['usuario', 'admin'], true)) {
+    echo "<script>window.location.href = 'index.php?pagina=Login';</script>";
+    exit();
+}
+
 $mensajeApuesta = null;
 $tipoMensaje = null;
+$idCarreraSeleccionada = null;
 
 // Mostrar mensaje si viene desde una redirección exitosa
 if (isset($_GET['apuesta']) && $_GET['apuesta'] === 'ok') {
-    $mensajeApuesta = "✅ Apuesta registrada correctamente el ";
+    $mensajeApuesta = "✅ Apuesta registrada correctamente.";
     $tipoMensaje = "success";
 }
 
 // Procesar formulario
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_piloto'])) {
-    $id_usuario = $_SESSION['id'] ?? null;
-
-    if (!$id_usuario) {
-        $mensajeApuesta = "Error: Usuario no autenticado.";
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!FormularioControlador::verificarCsrf()) {
+        $mensajeApuesta = "Error de seguridad (CSRF). Recarga la página e intenta nuevamente.";
         $tipoMensaje = "danger";
     } else {
-        $id_carrera = $_POST['id_carrera'];
-        $id_piloto = $_POST['id_piloto'];
-        $tipo_apuesta = $_POST['tipo_apuesta'];
-        $monto = $_POST['monto'];
-        $categoria = $_POST['categoria'];
-
-        // ✅ Calcular ganancia esperada
-        if ($tipo_apuesta === 'ganador') {
-            $ganancia_esperada = $monto * 2;
-        } elseif ($tipo_apuesta === 'podio') {
-            $ganancia_esperada = $monto * 1.4;
-        } else {
-            $ganancia_esperada = 0;
+        $idCarreraPost = filter_var($_POST['id_carrera'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($idCarreraPost !== false) {
+            $idCarreraSeleccionada = $idCarreraPost;
         }
 
-        // ✅ Registrar la apuesta
-        $respuesta = FormularioControlador::registrarApuesta(
-            $id_usuario,
-            $id_carrera,
-            $id_piloto,
-            $tipo_apuesta,
-            $monto,
-            $categoria,
-            $ganancia_esperada
-        );
+        if (isset($_POST['id_piloto'])) {
+            $id_usuario = (int) $_SESSION['id'];
+            $id_carrera = $idCarreraPost;
+            $id_piloto = filter_var($_POST['id_piloto'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $tipo_apuesta = $_POST['tipo_apuesta'] ?? '';
+            $monto = filter_var($_POST['monto'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1000]]);
+            $categoria = is_string($_POST['categoria'] ?? null) ? trim($_POST['categoria']) : '';
 
-        if ($respuesta === "ok") {
-            echo "<script>window.location.href = '?pagina=Apostar&apuesta=ok';</script>";
-            exit();
-        } else {
-            $mensajeApuesta = $respuesta;
-            $tipoMensaje = "danger";
+            if (
+                $id_carrera === false ||
+                $id_piloto === false ||
+                !in_array($tipo_apuesta, ['ganador', 'podio'], true) ||
+                $monto === false ||
+                $categoria === ''
+            ) {
+                $mensajeApuesta = "Datos de apuesta inválidos. Verifica la carrera, piloto, categoría, tipo y monto mínimo ($1.000).";
+                $tipoMensaje = "danger";
+            } else {
+                // ✅ Calcular ganancia esperada
+                $ganancia_esperada = ($tipo_apuesta === 'ganador') ? ($monto * 2) : ($monto * 1.4);
+
+                // ✅ Registrar la apuesta (el modelo también verifica flujo, estado, piloto, categoría y saldo atómicamente)
+                $respuesta = FormularioControlador::registrarApuesta(
+                    $id_usuario,
+                    $id_carrera,
+                    $id_piloto,
+                    $tipo_apuesta,
+                    $monto,
+                    $categoria,
+                    $ganancia_esperada
+                );
+
+                if ($respuesta === "ok") {
+                    echo "<script>window.location.href = '?pagina=Apostar&apuesta=ok';</script>";
+                    exit();
+                } else {
+                    $mensajeApuesta = $respuesta;
+                    $tipoMensaje = "danger";
+                }
+            }
         }
     }
 }
@@ -65,15 +82,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_piloto'])) {
                 <div class="card-body p-4">
 
                     <?php if ($mensajeApuesta): ?>
-                        <div id="alertaApuesta" class="alert alert-<?= $tipoMensaje ?> alert-dismissible fade show"
+                        <div id="alertaApuesta" class="alert alert-<?= htmlspecialchars($tipoMensaje, ENT_QUOTES, 'UTF-8') ?> alert-dismissible fade show"
                             role="alert">
-                            <?= $mensajeApuesta ?>
+                            <?= htmlspecialchars($mensajeApuesta, ENT_QUOTES, 'UTF-8') ?>
                             <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Cerrar"></button>
                         </div>
                     <?php endif; ?>
 
                     <!-- FORMULARIO DE CARRERAS -->
                     <form method="post">
+                        <?= FormularioControlador::campoCsrf() ?>
                         <div class="mb-3">
                             <label for="id_carrera" class="form-label fw-bold">Selecciona una carrera:</label>
                             <select name="id_carrera" class="form-select" onchange="this.form.submit()" required>
@@ -89,75 +107,84 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_piloto'])) {
                                 );
 
                                 foreach ($carreras as $carrera) {
-                                    $selected = (isset($_POST['id_carrera']) && $_POST['id_carrera'] == $carrera['id']) ? "selected" : "";
+                                    $carreraId = (int) $carrera['id'];
+                                    $selected = ($idCarreraSeleccionada !== null && $idCarreraSeleccionada === $carreraId) ? "selected" : "";
 
                                     $fechaCarrera = new DateTime($carrera['fecha']);
                                     $fmt->setPattern("d 'de' MMMM 'de' Y");
                                     $fechaFormateada = $fmt->format($fechaCarrera);
                                     $horaFormateada = $fechaCarrera->format('h:i A');
 
-                                    echo "<option value='{$carrera['id']}' $selected>" . htmlentities($carrera['nombre']) . " - {$fechaFormateada} {$horaFormateada}</option>";
+                                    echo "<option value='{$carreraId}' $selected>" . htmlspecialchars($carrera['nombre'], ENT_QUOTES, 'UTF-8') . " - " . htmlspecialchars($fechaFormateada . " " . $horaFormateada, ENT_QUOTES, 'UTF-8') . "</option>";
                                 }
                                 ?>
                             </select>
                         </div>
                     </form>
 
-                    <?php if (isset($_POST['id_carrera'])): ?>
+                    <?php if ($idCarreraSeleccionada !== null): ?>
                         <?php
-                        $idCarrera = $_POST['id_carrera'];
-                        $pilotos = FormularioControlador::obtenerPilotosPorCarrera($idCarrera);
-                        $datosCarrera = FormularioControlador::obtenerCarreraPorId($idCarrera);
-                        $categorias = explode(',', $datosCarrera['categorias'] ?? '');
-                        ?>
+                        $datosCarrera = FormularioControlador::obtenerCarreraPorId($idCarreraSeleccionada);
+                        if ($datosCarrera && $datosCarrera['estado'] === 'pendiente'):
+                            $pilotos = FormularioControlador::obtenerPilotosPorCarrera($idCarreraSeleccionada);
+                            $categorias = array_filter(array_map('trim', explode(',', $datosCarrera['categorias'] ?? '')));
+                            ?>
 
-                        <!-- Formulario principal de apuesta -->
-                        <form method="post">
-                            <input type="hidden" name="id_carrera" value="<?= $idCarrera ?>">
+                            <!-- Formulario principal de apuesta -->
+                            <form method="post">
+                                <?= FormularioControlador::campoCsrf() ?>
+                                <input type="hidden" name="id_carrera" value="<?= htmlspecialchars((string) $idCarreraSeleccionada, ENT_QUOTES, 'UTF-8') ?>">
 
-                            <div class="mb-3">
-                                <label class="form-label fw-bold">Categoría: "Una por apuesta"</label><br>
-                                <?php foreach ($categorias as $cat): ?>
-                                    <div class="form-check form-check-inline">
-                                        <input class="form-check-input" type="radio" name="categoria" id="cat_<?= $cat ?>"
-                                            value="<?= $cat ?>" required>
-                                        <label class="form-check-label" for="cat_<?= $cat ?>"><?= $cat ?></label>
-                                    </div>
-                                <?php endforeach; ?>
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label fw-bold">Selecciona piloto:</label>
-                                <select name="id_piloto" class="form-select" required>
-                                    <option value="">-- Selecciona piloto --</option>
-                                    <?php foreach ($pilotos as $piloto): ?>
-                                        <option value="<?= $piloto['id'] ?>"><?= htmlentities($piloto['nombre']) ?></option>
+                                <div class="mb-3">
+                                    <label class="form-label fw-bold">Categoría: "Una por apuesta"</label><br>
+                                    <?php foreach ($categorias as $cat): ?>
+                                        <?php
+                                        $catId = 'cat_' . md5($cat);
+                                        $catEsc = htmlspecialchars($cat, ENT_QUOTES, 'UTF-8');
+                                        ?>
+                                        <div class="form-check form-check-inline">
+                                            <input class="form-check-input" type="radio" name="categoria" id="<?= $catId ?>"
+                                                value="<?= $catEsc ?>" required>
+                                            <label class="form-check-label" for="<?= $catId ?>"><?= $catEsc ?></label>
+                                        </div>
                                     <?php endforeach; ?>
-                                </select>
-                                <p class="text-center small fw-bold mt-3 mb-0">
-                                    ¿No encuentras tu piloto?
-                                    <a href="?pagina=RegistrarPiloto" class="link-danger">Agregalo Aquí</a>
-                                </p>
-                            </div>
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label fw-bold">Selecciona piloto:</label>
+                                    <select name="id_piloto" class="form-select" required>
+                                        <option value="">-- Selecciona piloto --</option>
+                                        <?php foreach ($pilotos as $piloto): ?>
+                                            <option value="<?= (int) $piloto['id'] ?>"><?= htmlspecialchars($piloto['nombre'], ENT_QUOTES, 'UTF-8') ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                    <?php if (isset($_SESSION['privilegios']) && $_SESSION['privilegios'] === 'admin'): ?>
+                                        <p class="text-center small fw-bold mt-3 mb-0">
+                                            ¿No encuentras tu piloto?
+                                            <a href="?pagina=RegistrarPiloto" class="link-danger">Agregalo Aquí</a>
+                                        </p>
+                                    <?php endif; ?>
+                                </div>
 
-                            <div class="mb-3">
-                                <label class="form-label fw-bold">Tipo de apuesta:</label>
-                                <select name="tipo_apuesta" class="form-select" required>
-                                    <option value="">-- Selecciona apuesta --</option>
-                                    <option value="ganador">Gana (100% ganancia)</option>
-                                    <option value="podio">Podio (40% ganancia)</option>
-                                </select>
-                            </div>
+                                <div class="mb-3">
+                                    <label class="form-label fw-bold">Tipo de apuesta:</label>
+                                    <select name="tipo_apuesta" class="form-select" required>
+                                        <option value="">-- Selecciona apuesta --</option>
+                                        <option value="ganador">Gana (100% ganancia)</option>
+                                        <option value="podio">Podio (40% ganancia)</option>
+                                    </select>
+                                </div>
 
-                            <div class="mb-3">
-                                <label class="form-label fw-bold">Monto a apostar:</label>
-                                <input type="number" class="form-control" name="monto" placeholder="Mínimo $1000" min="1000"
-                                    required>
-                            </div>
+                                <div class="mb-3">
+                                    <label class="form-label fw-bold">Monto a apostar:</label>
+                                    <input type="number" class="form-control" name="monto" placeholder="Mínimo $1000" min="1000"
+                                        step="1" required>
+                                </div>
 
-                            <div class="text-center mt-4">
-                                <button type="submit" class="btn btn-apuesta fw-bold">Realizar Apuesta</button>
-                            </div>
-                        </form>
+                                <div class="text-center mt-4">
+                                    <button type="submit" class="btn btn-apuesta fw-bold">Realizar Apuesta</button>
+                                </div>
+                            </form>
+                        <?php endif; ?>
                     <?php endif; ?>
 
                 </div>

@@ -1,5 +1,10 @@
 <title>Cargar Creditos</title>
 <?php
+if (!isset($_SESSION['privilegios']) || $_SESSION['privilegios'] !== 'admin') {
+  echo "<script>window.location.href = 'index.php?pagina=Login';</script>";
+  exit();
+}
+
 $ingreso = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -8,7 +13,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   }
 
   if (isset($_POST['recargar'])) {
-    FormularioControlador::recargar(); // Puedes agregar feedback al usuario si deseas
+    FormularioControlador::recargar();
   }
 }
 ?>
@@ -24,6 +29,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <div class="card-body">
           <!-- Formulario de Verificación -->
           <form method="post">
+            <?= FormularioControlador::campoCsrf() ?>
             <div class="mb-3">
               <label for="cedula" class="form-label fw-bold">Cédula</label>
               <input type="number" id="cedula" name="cedula" class="form-control text-center"
@@ -52,26 +58,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <tbody>
                   <tr>
                     <td class="bg-success fw-bold">Nombre</td>
-                    <td><?= htmlentities($ingreso['nombre']) ?></td>
+                    <td><?= htmlspecialchars($ingreso['nombre'], ENT_QUOTES, 'UTF-8') ?></td>
                   </tr>
                   <tr>
                     <td class="bg-success fw-bold">Teléfono</td>
-                    <td><?= htmlentities($ingreso['telefono']) ?></td>
+                    <td><?= htmlspecialchars($ingreso['telefono'], ENT_QUOTES, 'UTF-8') ?></td>
                   </tr>
                   <tr>
                     <td class="bg-success fw-bold">Correo</td>
-                    <td><?= htmlentities($ingreso['email']) ?></td>
+                    <td><?= htmlspecialchars($ingreso['email'], ENT_QUOTES, 'UTF-8') ?></td>
                   </tr>
                   <tr>
                     <td class="bg-success fw-bold">Cantidad</td>
-                    <td>$<?= number_format($ingreso['cantidad']) ?></td>
+                    <td>$<?= number_format((int) $ingreso['cantidad']) ?></td>
                   </tr>
                 </tbody>
               </table>
 
               <form method="post">
-                <input type="hidden" name="valor" value="<?= $ingreso['cantidad'] ?>">
-                <input type="hidden" name="token" value="<?= $ingreso['token'] ?>">
+                <?= FormularioControlador::campoCsrf() ?>
+                <input type="hidden" name="recarga_nonce" value="<?= htmlspecialchars($ingreso['nonce'], ENT_QUOTES, 'UTF-8') ?>">
                 <input type="submit" name="recargar" value="Confirmar Recarga"
                   class="btn btn-apuesta fw-bold btn-lg px-5">
               </form>

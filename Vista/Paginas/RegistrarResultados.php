@@ -19,29 +19,44 @@ $carreras = ModeloFormularios::carrerasPorEstado('pendiente');
 $pilotos = [];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $id_carrera = $_POST['id_carrera'] ?? null;
-    $accion = $_POST['accion'] ?? '';
-    $categoriaSeleccionada = $_POST['categoria'] ?? null;
+    if (!FormularioControlador::verificarCsrf()) {
+        $mensaje = "Solicitud inválida (CSRF). Recarga la página e intenta nuevamente.";
+        $tipoMensaje = "danger";
+    } else {
+        $id_carrera = filter_var($_POST['id_carrera'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $accion = $_POST['accion'] ?? '';
+        $categoriaSeleccionada = isset($_POST['categoria']) ? trim($_POST['categoria']) : null;
 
-    if ($accion === 'registrar_resultados') {
-        $pilotosSeleccionados = $_POST['pilotos'] ?? [];
+        if ($accion === 'registrar_resultados') {
+            $pilotosRaw = isset($_POST['pilotos']) && is_array($_POST['pilotos']) ? $_POST['pilotos'] : [];
+            $pilotosSeleccionados = array_values(array_filter(array_map(function ($p) {
+                return filter_var($p, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            }, $pilotosRaw)));
 
-        if (count($pilotosSeleccionados) !== 3 || count(array_unique($pilotosSeleccionados)) !== 3) {
-            $mensaje = "Error: Los 3 pilotos deben ser diferentes.";
-            $tipoMensaje = "danger";
-        } elseif (!$categoriaSeleccionada) {
-            $mensaje = "Debe seleccionar una categoría.";
-            $tipoMensaje = "danger";
-        } else {
-            ModeloFormularios::procesarResultados($id_carrera, $pilotosSeleccionados, $categoriaSeleccionada);
-            echo "<script>window.location.href='index.php?pagina=RegistrarResultados&mensaje=ok';</script>";
-            exit;
+            if (!$id_carrera) {
+                $mensaje = "Debe seleccionar una carrera válida.";
+                $tipoMensaje = "danger";
+            } elseif (count($pilotosSeleccionados) !== 3 || count(array_unique($pilotosSeleccionados)) !== 3) {
+                $mensaje = "Error: Los 3 pilotos deben ser diferentes.";
+                $tipoMensaje = "danger";
+            } elseif (!$categoriaSeleccionada) {
+                $mensaje = "Debe seleccionar una categoría.";
+                $tipoMensaje = "danger";
+            } else {
+                if (ModeloFormularios::procesarResultados($id_carrera, $pilotosSeleccionados, $categoriaSeleccionada)) {
+                    echo "<script>window.location.href='index.php?pagina=RegistrarResultados&mensaje=ok';</script>";
+                    exit;
+                } else {
+                    $mensaje = "No se pudieron procesar los resultados (posiblemente ya registrados).";
+                    $tipoMensaje = "danger";
+                }
+            }
         }
-    }
 
-    if ($id_carrera) {
-        $pilotos = ModeloFormularios::pilotosDeCarrera($id_carrera);
-        $categoriasCarrera = ModeloFormularios::obtenerCategoriasConApuestas($id_carrera);
+        if ($id_carrera) {
+            $pilotos = ModeloFormularios::pilotosDeCarrera($id_carrera);
+            $categoriasCarrera = ModeloFormularios::obtenerCategoriasConApuestas($id_carrera);
+        }
     }
 }
 ?>
@@ -61,6 +76,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <?php endif; ?>
 
                     <form method="post" id="formResultados">
+                        <?= FormularioControlador::campoCsrf() ?>
                         <input type="hidden" name="accion" id="accion" value="">
 
                         <!-- Selección de carrera -->

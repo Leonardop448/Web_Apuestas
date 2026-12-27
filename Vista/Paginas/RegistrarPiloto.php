@@ -1,3 +1,9 @@
+<?php
+if (!isset($_SESSION['privilegios']) || $_SESSION['privilegios'] !== 'admin') {
+    echo "<script>window.location.href = 'index.php?pagina=Login';</script>";
+    exit();
+}
+?>
 <title>Registrar Piloto</title>
 
 <div class="container mt-3">
@@ -9,6 +15,7 @@
                 </div>
                 <div class="card-body">
                     <form method="post">
+                        <?= FormularioControlador::campoCsrf() ?>
                         <div class="mb-3">
                             <label for="nombre" class="form-label fw-bold">Nombre del piloto</label>
                             <input type="text" class="form-control" id="nombre" name="nombre"
@@ -22,11 +29,20 @@
 
                     <?php
                     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-                        $respuesta = FormularioControlador::registrarPiloto($_POST["nombre"]);
-                        if ($respuesta === "ok") {
-                            echo '<div class="alert alert-success mt-3">Piloto registrado con éxito</div>';
+                        if (!FormularioControlador::verificarCsrf()) {
+                            echo '<div class="alert alert-danger mt-3">Solicitud inválida (CSRF).</div>';
                         } else {
-                            echo '<div class="alert alert-danger mt-3">Error al registrar el piloto</div>';
+                            $nombrePiloto = trim($_POST["nombre"] ?? "");
+                            if ($nombrePiloto === "") {
+                                echo '<div class="alert alert-danger mt-3">El nombre del piloto es obligatorio.</div>';
+                            } else {
+                                $respuesta = FormularioControlador::registrarPiloto($nombrePiloto);
+                                if ($respuesta === "ok") {
+                                    echo '<div class="alert alert-success mt-3">Piloto registrado con éxito</div>';
+                                } else {
+                                    echo '<div class="alert alert-danger mt-3">Error al registrar el piloto</div>';
+                                }
+                            }
                         }
                     }
                     ?>

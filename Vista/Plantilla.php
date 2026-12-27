@@ -1,5 +1,9 @@
 <?php
-session_start();
+if (class_exists('FormularioControlador')) {
+    FormularioControlador::iniciarSesionSegura();
+} elseif (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 ?>
 
 <!DOCTYPE html>
@@ -404,18 +408,21 @@ session_start();
 <body class="d-flex flex-column min-vh-100">
 
     <?php
-    $listadoPaginasPrivadas = [
+    $listadoPaginasAdmin = [
         'CargarCreditos',
-        'Salir',
-        'Perfil',
-        'ApuMovi',
-        'Ajustes',
         'RegistrarResultados',
         'CrearCarrera',
         'RegistrarPiloto',
         'AsignarPilotos',
-        'Apostar',
         'Ganancias',
+        'exportar_ganancia_pdf'
+    ];
+    $listadoPaginasPrivadas = [
+        'Salir',
+        'Perfil',
+        'ApuMovi',
+        'Ajustes',
+        'Apostar',
         'historial_apuestas'
     ];
     $listadoPaginasPublicas = [
@@ -431,23 +438,33 @@ session_start();
         'Contacto',
         'ProximosEventos',
         'Resultados',
-        '404',
-        'exportar_ganancia_pdf'
+        '404'
     ];
 
     if (isset($_GET['pagina'])) {
         $pagina = $_GET['pagina'];
 
-        if (in_array($pagina, $listadoPaginasPrivadas)) {
-            // Requiere privilegios
-            if (isset($_SESSION['privilegios']) && in_array($_SESSION['privilegios'], ['usuario', 'admin'])) {
+        if (in_array($pagina, $listadoPaginasAdmin, true)) {
+            // Requiere privilegios de administrador
+            if (isset($_SESSION['privilegios']) && $_SESSION['privilegios'] === 'admin') {
+                $paginaVerificada = $pagina;
+            } elseif (isset($_SESSION['privilegios'])) {
+                echo "<script>window.location.href = 'index.php?pagina=Inicio';</script>";
+                exit();
+            } else {
+                echo "<script>window.location.href = 'index.php?pagina=Login';</script>";
+                exit();
+            }
+        } elseif (in_array($pagina, $listadoPaginasPrivadas, true)) {
+            // Requiere privilegios de usuario autenticado
+            if (isset($_SESSION['privilegios']) && in_array($_SESSION['privilegios'], ['usuario', 'admin'], true)) {
                 $paginaVerificada = $pagina;
             } else {
                 // Redirigir si no tiene sesión
                 echo "<script>window.location.href = 'index.php?pagina=Login';</script>";
                 exit();
             }
-        } elseif (in_array($pagina, $listadoPaginasPublicas)) {
+        } elseif (in_array($pagina, $listadoPaginasPublicas, true)) {
             // Acceso libre, no requiere sesión
             $paginaVerificada = $pagina;
         } else {
@@ -563,7 +580,7 @@ session_start();
                         <li class="nav-item dropdown">
                             <a class="nav-link dropdown-toggle fw-bold" href="#" id="userDropdown" role="button"
                                 data-bs-toggle="dropdown" aria-expanded="false">
-                                <i class="fas fa-user-circle me-1"></i><?= $_SESSION['nombre']; ?>
+                                <i class="fas fa-user-circle me-1"></i><?= htmlspecialchars($_SESSION['nombre'] ?? '', ENT_QUOTES, 'UTF-8'); ?>
                             </a>
                             <ul class="dropdown-menu menu-admin" id="menuAdminDropdown" aria-labelledby="adminDropdown">
                                 <li><a class="dropdown-item " href="?pagina=Perfil"><i

@@ -126,16 +126,14 @@ class ModeloFormularios
             $query->bindParam(":gestor", $datos["gestor"], PDO::PARAM_STR);
 
             if ($query->execute()) {
-                // El procedimiento no devuelve resultados, solo hacemos un select para verificar saldo?
-                // Para que devuelva algo hacemos un select aquí si quieres.
                 return true;
             } else {
                 $errorInfo = $query->errorInfo();
-                echo "Error en ejecución: " . $errorInfo[2];
+                error_log("Error en recarga: " . ($errorInfo[2] ?? 'desconocido'));
                 return false;
             }
         } catch (PDOException $e) {
-            echo "Excepción: " . $e->getMessage();
+            error_log("Excepción en recarga: " . $e->getMessage());
             return false;
         }
     }
@@ -331,6 +329,26 @@ class ModeloFormularios
 
     public static function registrarApuesta($id_usuario, $id_carrera, $id_piloto, $tipo_apuesta, $monto, $categoria, $ganancia_esperada)
     {
+        $id_usuario = filter_var($id_usuario, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $id_carrera = filter_var($id_carrera, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $id_piloto = filter_var($id_piloto, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $monto = filter_var($monto, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1000]]);
+        $categoria = is_string($categoria) ? trim($categoria) : '';
+
+        if (
+            $id_usuario === false ||
+            $id_carrera === false ||
+            $id_piloto === false ||
+            $monto === false ||
+            $categoria === '' ||
+            !in_array($tipo_apuesta, ['ganador', 'podio'], true)
+        ) {
+            return "Datos de apuesta inválidos.";
+        }
+
+        // Recalcular ganancia esperada en el servidor para evitar manipulación
+        $ganancia_esperada = ($tipo_apuesta === 'ganador') ? ($monto * 2) : ($monto * 1.4);
+
         $stmt = new Conexion();
         $pdo = $stmt->conectar();
 
@@ -338,27 +356,73 @@ class ModeloFormularios
             // Iniciar transacción
             $pdo->beginTransaction();
 
-            // Verificar saldo
-            $querySaldo = $pdo->prepare("SELECT saldo, tokenUsuario, nombre FROM usuarios WHERE id = :id");
-            $querySaldo->bindParam(":id", $id_usuario, PDO::PARAM_INT);
+            // 1. Verificar flujo de negocio: carrera existente, pendiente y categoría válida
+            $queryCarrera = $pdo->prepare("SELECT nombre, estado, categorias FROM carreras WHERE id = :id_carrera FOR UPDATE");
+            $queryCarrera->bindValue(":id_carrera", $id_carrera, PDO::PARAM_INT);
+            $queryCarrera->execute();
+            $carrera = $queryCarrera->fetch(PDO::FETCH_ASSOC);
+
+            if (!$carrera || $carrera['estado'] !== 'pendiente') {
+                $pdo->rollBack();
+                return "La carrera no está disponible para apuestas.";
+            }
+
+            $categoriasPermitidas = array_filter(array_map('trim', explode(',', $carrera['categorias'] ?? '')));
+            if (!in_array($categoria, $categoriasPermitidas, true)) {
+                $pdo->rollBack();
+                return "Categoría inválida para esta carrera.";
+            }
+
+            // Verificar que la categoría no tenga resultados ya registrados
+            $stmtResCat = $pdo->prepare("SELECT COUNT(*) FROM resultados_carrera WHERE id_carrera = :id_carrera AND categoria = :categoria");
+            $stmtResCat->execute([
+                ":id_carrera" => $id_carrera,
+                ":categoria" => $categoria
+            ]);
+            if ((int) $stmtResCat->fetchColumn() > 0) {
+                $pdo->rollBack();
+                return "Esta categoría ya tiene resultados registrados.";
+            }
+
+            // 2. Verificar que el piloto esté asignado a la carrera
+            $stmtPiloto = $pdo->prepare("SELECT COUNT(*) FROM carrera_pilotos WHERE id_carrera = :id_carrera AND id_piloto = :id_piloto");
+            $stmtPiloto->bindValue(":id_carrera", $id_carrera, PDO::PARAM_INT);
+            $stmtPiloto->bindValue(":id_piloto", $id_piloto, PDO::PARAM_INT);
+            $stmtPiloto->execute();
+            if ((int) $stmtPiloto->fetchColumn() === 0) {
+                $pdo->rollBack();
+                return "El piloto seleccionado no pertenece a esta carrera.";
+            }
+
+            // 3. Bloquear fila del usuario y verificar saldo (previene Race Condition CWE-362)
+            $querySaldo = $pdo->prepare("SELECT saldo, tokenUsuario, nombre FROM usuarios WHERE id = :id FOR UPDATE");
+            $querySaldo->bindValue(":id", $id_usuario, PDO::PARAM_INT);
             $querySaldo->execute();
             $usuario = $querySaldo->fetch(PDO::FETCH_ASSOC);
 
             if (!$usuario) {
+                $pdo->rollBack();
                 return "Usuario no encontrado.";
             }
 
-            if ($usuario['saldo'] < $monto) {
+            if ((float) $usuario['saldo'] < (float) $monto) {
+                $pdo->rollBack();
                 return "Saldo insuficiente para realizar la apuesta.";
             }
 
-            // Descontar saldo
-            $stmtDescontar = $pdo->prepare("UPDATE usuarios SET saldo = saldo - :monto WHERE id = :id");
-            $stmtDescontar->bindParam(":monto", $monto, PDO::PARAM_INT);
-            $stmtDescontar->bindParam(":id", $id_usuario, PDO::PARAM_INT);
+            // 4. Descontar saldo de forma atómica con verificación de saldo suficiente
+            $stmtDescontar = $pdo->prepare("UPDATE usuarios SET saldo = saldo - :monto WHERE id = :id AND saldo >= :monto_check");
+            $stmtDescontar->bindValue(":monto", $monto, PDO::PARAM_INT);
+            $stmtDescontar->bindValue(":id", $id_usuario, PDO::PARAM_INT);
+            $stmtDescontar->bindValue(":monto_check", $monto, PDO::PARAM_INT);
             $stmtDescontar->execute();
 
-            // Insertar apuesta
+            if ($stmtDescontar->rowCount() !== 1) {
+                $pdo->rollBack();
+                return "Saldo insuficiente para realizar la apuesta.";
+            }
+
+            // 5. Insertar apuesta
             $stmtApuesta = $pdo->prepare("
             INSERT INTO apuestas (id_usuario, id_carrera, id_piloto, tipo_apuesta, monto, categoria, ganancia_esperada, creada_en)
             VALUES (:id_usuario, :id_carrera, :id_piloto, :tipo_apuesta, :monto, :categoria, :ganancia_esperada, NOW())
@@ -373,14 +437,8 @@ class ModeloFormularios
                 ":ganancia_esperada" => $ganancia_esperada
             ]);
 
-            // Insertar movimiento
-            // Obtener nombre de la carrera
-            $queryCarrera = $pdo->prepare("SELECT nombre FROM carreras WHERE id = :id_carrera");
-            $queryCarrera->bindParam(":id_carrera", $id_carrera, PDO::PARAM_INT);
-            $queryCarrera->execute();
-            $carrera = $queryCarrera->fetch(PDO::FETCH_ASSOC);
-            $nombreCarrera = $carrera ? $carrera['nombre'] : "Carrera desconocida";
-
+            // 6. Insertar movimiento
+            $nombreCarrera = $carrera['nombre'] ?: "Carrera desconocida";
             $descripcion = "Apuesta en $nombreCarrera ($tipo_apuesta) ($categoria)";
             $stmtMov = $pdo->prepare("
             INSERT INTO movimientos (descripcion, ingresos, egresos, fecha, token, gestor)
@@ -397,8 +455,11 @@ class ModeloFormularios
             return "ok";
 
         } catch (PDOException $e) {
-            $pdo->rollBack();
-            return "Error al registrar apuesta: " . $e->getMessage();
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            error_log("Error al registrar apuesta: " . $e->getMessage());
+            return "Error al registrar la apuesta. Intenta nuevamente.";
         }
     }
 
@@ -423,103 +484,130 @@ class ModeloFormularios
 
     static public function procesarResultados($id_carrera, $ordenLlegada, $categoria)
     {
-        $db = (new Conexion())->conectar();
-
-        // Verificar si ya se guardaron resultados para esta carrera y categoría
-        $stmtCheck = $db->prepare("SELECT COUNT(*) FROM resultados_carrera WHERE id_carrera = :id_carrera AND categoria = :categoria");
-        $stmtCheck->execute([
-            ':id_carrera' => $id_carrera,
-            ':categoria' => $categoria
-        ]);
-        if ($stmtCheck->fetchColumn() > 0) {
+        $id_carrera = filter_var($id_carrera, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $categoria = is_string($categoria) ? trim($categoria) : '';
+        if ($id_carrera === false || $categoria === '' || !is_array($ordenLlegada) || count($ordenLlegada) !== 3) {
             return false;
         }
 
-        // Obtener el nombre de la carrera
-        $stmtNombre = $db->prepare("SELECT nombre FROM carreras WHERE id = :id_carrera");
-        $stmtNombre->execute([':id_carrera' => $id_carrera]);
-        $carrera = $stmtNombre->fetch(PDO::FETCH_ASSOC);
-        $nombreCarrera = $carrera ? $carrera['nombre'] : 'Carrera desconocida';
+        $db = (new Conexion())->conectar();
 
-        // Guardar resultados
-        foreach ($ordenLlegada as $posicion => $id_piloto) {
-            $stmtInsert = $db->prepare("INSERT INTO resultados_carrera (id_carrera, id_piloto, posicion, categoria) 
-                                    VALUES (:id_carrera, :id_piloto, :posicion, :categoria)");
-            $stmtInsert->execute([
+        try {
+            $db->beginTransaction();
+
+            // Bloquear la fila de la carrera para serializar procesamiento de resultados
+            $stmtCarrera = $db->prepare("SELECT nombre, estado FROM carreras WHERE id = :id_carrera FOR UPDATE");
+            $stmtCarrera->execute([':id_carrera' => $id_carrera]);
+            $carrera = $stmtCarrera->fetch(PDO::FETCH_ASSOC);
+            if (!$carrera || $carrera['estado'] !== 'pendiente') {
+                $db->rollBack();
+                return false;
+            }
+            $nombreCarrera = $carrera['nombre'] ?: 'Carrera desconocida';
+
+            // Verificar si ya se guardaron resultados para esta carrera y categoría
+            $stmtCheck = $db->prepare("SELECT COUNT(*) FROM resultados_carrera WHERE id_carrera = :id_carrera AND categoria = :categoria FOR UPDATE");
+            $stmtCheck->execute([
                 ':id_carrera' => $id_carrera,
-                ':id_piloto' => $id_piloto,
-                ':posicion' => $posicion + 1,
                 ':categoria' => $categoria
             ]);
-        }
-
-        // Obtener apuestas de esa carrera y categoría
-        $stmtApuestas = $db->prepare("SELECT * FROM apuestas WHERE id_carrera = :id_carrera AND categoria = :categoria");
-        $stmtApuestas->execute([
-            ':id_carrera' => $id_carrera,
-            ':categoria' => $categoria
-        ]);
-        $apuestas = $stmtApuestas->fetchAll(PDO::FETCH_ASSOC);
-
-        $id_ganador = $ordenLlegada[0] ?? null;
-        $id_podio = array_slice($ordenLlegada, 0, 3);
-
-        foreach ($apuestas as $apuesta) {
-            $estado = 'perdida';
-            $ganancia = 0;
-
-            if ($apuesta['tipo_apuesta'] === 'ganador' && $apuesta['id_piloto'] == $id_ganador) {
-                $estado = 'ganada';
-                $ganancia = $apuesta['ganancia_esperada'];
-            } elseif ($apuesta['tipo_apuesta'] === 'podio' && in_array($apuesta['id_piloto'], $id_podio)) {
-                $estado = 'ganada';
-                $ganancia = $apuesta['ganancia_esperada'];
+            if ((int) $stmtCheck->fetchColumn() > 0) {
+                $db->rollBack();
+                return false;
             }
 
-            // Actualizar apuesta
-            $stmtUpdate = $db->prepare("UPDATE apuestas SET resultado = :resultado WHERE id = :id");
-            $stmtUpdate->execute([
-                ':resultado' => $estado,
-                ':id' => $apuesta['id']
+            // Guardar resultados
+            foreach ($ordenLlegada as $posicion => $id_piloto) {
+                $id_piloto = filter_var($id_piloto, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                if ($id_piloto === false) {
+                    $db->rollBack();
+                    return false;
+                }
+                $stmtInsert = $db->prepare("INSERT INTO resultados_carrera (id_carrera, id_piloto, posicion, categoria)
+                                        VALUES (:id_carrera, :id_piloto, :posicion, :categoria)");
+                $stmtInsert->execute([
+                    ':id_carrera' => $id_carrera,
+                    ':id_piloto' => $id_piloto,
+                    ':posicion' => $posicion + 1,
+                    ':categoria' => $categoria
+                ]);
+            }
+
+            // Obtener apuestas pendientes de esa carrera y categoría
+            $stmtApuestas = $db->prepare("SELECT * FROM apuestas WHERE id_carrera = :id_carrera AND categoria = :categoria AND resultado = 'pendiente' FOR UPDATE");
+            $stmtApuestas->execute([
+                ':id_carrera' => $id_carrera,
+                ':categoria' => $categoria
             ]);
+            $apuestas = $stmtApuestas->fetchAll(PDO::FETCH_ASSOC);
 
-            // Si ganó, sumar saldo e insertar movimiento
-            if ($estado === 'ganada') {
-                $stmtSaldo = $db->prepare("UPDATE usuarios SET saldo = saldo + :ganancia WHERE id = :id_usuario");
-                $stmtSaldo->execute([
-                    ":ganancia" => $ganancia,
-                    ":id_usuario" => $apuesta['id_usuario']
+            $id_ganador = $ordenLlegada[0] ?? null;
+            $id_podio = array_slice($ordenLlegada, 0, 3);
+
+            foreach ($apuestas as $apuesta) {
+                $estado = 'perdida';
+                $ganancia = 0;
+
+                if ($apuesta['tipo_apuesta'] === 'ganador' && $apuesta['id_piloto'] == $id_ganador) {
+                    $estado = 'ganada';
+                    $ganancia = $apuesta['ganancia_esperada'];
+                } elseif ($apuesta['tipo_apuesta'] === 'podio' && in_array($apuesta['id_piloto'], $id_podio)) {
+                    $estado = 'ganada';
+                    $ganancia = $apuesta['ganancia_esperada'];
+                }
+
+                // Actualizar apuesta
+                $stmtUpdate = $db->prepare("UPDATE apuestas SET resultado = :resultado WHERE id = :id");
+                $stmtUpdate->execute([
+                    ':resultado' => $estado,
+                    ':id' => $apuesta['id']
                 ]);
 
-                $stmtUsuario = $db->prepare("SELECT tokenUsuario, nombre FROM usuarios WHERE id = :id");
-                $stmtUsuario->execute([':id' => $apuesta['id_usuario']]);
-                $usuario = $stmtUsuario->fetch(PDO::FETCH_ASSOC);
+                // Si ganó, sumar saldo e insertar movimiento
+                if ($estado === 'ganada') {
+                    $stmtSaldo = $db->prepare("UPDATE usuarios SET saldo = saldo + :ganancia WHERE id = :id_usuario");
+                    $stmtSaldo->execute([
+                        ":ganancia" => $ganancia,
+                        ":id_usuario" => $apuesta['id_usuario']
+                    ]);
 
-                $descripcion = 'Ganancia en ' . $nombreCarrera . ' (' . ucfirst($apuesta['tipo_apuesta']) . ')';
+                    $stmtUsuario = $db->prepare("SELECT tokenUsuario, nombre FROM usuarios WHERE id = :id");
+                    $stmtUsuario->execute([':id' => $apuesta['id_usuario']]);
+                    $usuario = $stmtUsuario->fetch(PDO::FETCH_ASSOC);
 
-                $stmtMov = $db->prepare("INSERT INTO movimientos (descripcion, ingresos, egresos, fecha, token, gestor)
-                                     VALUES (:descripcion, :ingresos, 0, :fecha, :token, :gestor)");
-                $stmtMov->execute([
-                    ':descripcion' => $descripcion,
-                    ':ingresos' => $ganancia,
-                    ':fecha' => date('Y-m-d H:i:s'),
-                    ':token' => $usuario['tokenUsuario'],
-                    ':gestor' => $usuario['nombre']
-                ]);
+                    $descripcion = 'Ganancia en ' . $nombreCarrera . ' (' . ucfirst($apuesta['tipo_apuesta']) . ')';
+
+                    $stmtMov = $db->prepare("INSERT INTO movimientos (descripcion, ingresos, egresos, fecha, token, gestor)
+                                         VALUES (:descripcion, :ingresos, 0, :fecha, :token, :gestor)");
+                    $stmtMov->execute([
+                        ':descripcion' => $descripcion,
+                        ':ingresos' => $ganancia,
+                        ':fecha' => date('Y-m-d H:i:s'),
+                        ':token' => $usuario['tokenUsuario'],
+                        ':gestor' => $usuario['nombre']
+                    ]);
+                }
             }
+
+            // Verificar si aún quedan apuestas pendientes en la carrera
+            $stmtPendientes = $db->prepare("SELECT COUNT(*) FROM apuestas WHERE id_carrera = :id AND resultado = 'pendiente'");
+            $stmtPendientes->execute([':id' => $id_carrera]);
+            $quedanPendientes = $stmtPendientes->fetchColumn();
+
+            if ($quedanPendientes == 0) {
+                $stmtEstado = $db->prepare("UPDATE carreras SET estado = 'finalizada' WHERE id = :id");
+                $stmtEstado->execute([':id' => $id_carrera]);
+            }
+
+            $db->commit();
+            return true;
+        } catch (PDOException $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            error_log("Error al procesar resultados: " . $e->getMessage());
+            return false;
         }
-
-        // Verificar si aún quedan apuestas pendientes en la carrera
-        $stmtPendientes = $db->prepare("SELECT COUNT(*) FROM apuestas WHERE id_carrera = :id AND resultado = 'pendiente'");
-        $stmtPendientes->execute([':id' => $id_carrera]);
-        $quedanPendientes = $stmtPendientes->fetchColumn();
-
-        if ($quedanPendientes == 0) {
-            $stmtEstado = $db->prepare("UPDATE carreras SET estado = 'finalizada' WHERE id = :id");
-            $stmtEstado->execute([':id' => $id_carrera]);
-        }
-
-        return true;
     }
 
 

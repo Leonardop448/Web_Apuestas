@@ -6,6 +6,7 @@
   <h2>Contáctanos</h2>
 
   <form action="index.php?pagina=EnviardeContacto" method="POST">
+    <?= FormularioControlador::campoCsrf() ?>
     <label for="nombre">Nombre:</label>
     <input type="text" id="nombre" name="nombre" required>
 
